@@ -19,6 +19,8 @@ uvc_video:
   height: 480
   framerate: 5
   stream_port: 8080     # optional: live MJPEG page, one viewer at a time, no password
+  test_port: 8083       # optional: the same live page for a second viewer
+  test_framerate: 15    # optional: run the module at this rate while that page is open, except in a call
   snapshot_port: 8081   # optional: one JPEG, waits up to 4 s for a real picture
   audio_port: 8082      # optional: a microphone as an endless WAV, one listener at a time, no password
   microphone: mic_main  # with audio_port: sound during a call, silence otherwise

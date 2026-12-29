@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
 
 namespace esphome {
 namespace uvc_video {
@@ -62,7 +63,16 @@ void UvcVideo::setup() {
 
   if (this->stream_port_ != 0) {
     this->start_server_(this->stream_port_, [](httpd_req_t *req) -> esp_err_t {
-      return static_cast<UvcVideo *>(req->user_ctx)->serve_stream_(req);
+      return static_cast<UvcVideo *>(req->user_ctx)->serve_stream_(req, false);
+    });
+  }
+  if (this->test_port_ != 0) {
+    this->start_server_(this->test_port_, [](httpd_req_t *req) -> esp_err_t {
+      auto *self = static_cast<UvcVideo *>(req->user_ctx);
+      self->testing_ = true;
+      const esp_err_t err = self->serve_stream_(req, true);
+      self->testing_ = false;
+      return err;
     });
   }
   if (this->snapshot_port_ != 0) {
@@ -105,8 +115,10 @@ void UvcVideo::dump_config() {
                 "USB video:\n"
                 "  Mode: %ux%u MJPEG at %u fps\n"
                 "  Stream port: %u\n"
+                "  Test port: %u (%u fps)\n"
                 "  Snapshot port: %u",
-                this->width_, this->height_, this->fps_, this->stream_port_, this->snapshot_port_);
+                this->width_, this->height_, this->fps_, this->stream_port_, this->test_port_,
+                this->test_fps_, this->snapshot_port_);
 #ifdef USE_UVC_VIDEO_AUDIO
   ESP_LOGCONFIG(TAG, "  Audio port: %u", this->audio_port_);
 #endif
@@ -261,7 +273,8 @@ void UvcVideo::capture_() {
     }
 
     const bool wanted = this->wanted_();
-    if (this->stream_ != nullptr && (!wanted || this->lost_)) {
+    // Also restart it if the frame rate should change: test page opened or closed, or a call began
+    if (this->stream_ != nullptr && (!wanted || this->lost_ || this->open_fps_ != this->rate_())) {
       this->close_stream_();
       continue;
     }
@@ -294,6 +307,8 @@ void UvcVideo::capture_() {
 }
 
 void UvcVideo::open_stream_() {
+  const uint8_t fps = this->rate_();
+  this->open_fps_ = fps;
   this->lost_ = false;
   this->real_frames_ = 0;
   this->flat_frames_ = 0;
@@ -301,7 +316,7 @@ void UvcVideo::open_stream_() {
   sc.usb.dev_addr = this->usb_addr_;
   sc.vs_format.h_res = this->width_;
   sc.vs_format.v_res = this->height_;
-  sc.vs_format.fps = this->fps_;
+  sc.vs_format.fps = fps;
   sc.vs_format.format = UVC_VS_FORMAT_MJPEG;
   sc.advanced.number_of_frame_buffers = 2;
   sc.advanced.frame_size = this->max_frame_;
@@ -326,12 +341,12 @@ void UvcVideo::open_stream_() {
   if (err != ESP_OK) {
     this->stream_ = nullptr;
     this->status_ = "Mode not accepted";
-    ESP_LOGW(TAG, "%ux%u at %u fps failed: %s", this->width_, this->height_, this->fps_, esp_err_to_name(err));
+    ESP_LOGW(TAG, "%ux%u at %u fps failed: %s", this->width_, this->height_, fps, esp_err_to_name(err));
     return;
   }
   this->status_ = "Starting";
   this->send_controls_ = true;
-  ESP_LOGI(TAG, "Capture started, %ux%u at %u fps (%u kB internal RAM free)", this->width_, this->height_, this->fps_,
+  ESP_LOGI(TAG, "Capture started, %ux%u at %u fps (%u kB internal RAM free)", this->width_, this->height_, fps,
            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
 }
 
@@ -541,8 +556,11 @@ static void low_priority(httpd_req_t *req) {
   setsockopt(httpd_req_to_sockfd(req), IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
 }
 
-esp_err_t UvcVideo::serve_stream_(httpd_req_t *req) {
-  static uint8_t *buf = static_cast<uint8_t *>(heap_caps_malloc(this->max_frame_, MALLOC_CAP_SPIRAM));
+esp_err_t UvcVideo::serve_stream_(httpd_req_t *req, bool test) {
+  // Per viewer: two servers can be in here at once
+  const std::unique_ptr<uint8_t, decltype(&heap_caps_free)> frame(
+      static_cast<uint8_t *>(heap_caps_malloc(this->max_frame_, MALLOC_CAP_SPIRAM)), heap_caps_free);
+  uint8_t *const buf = frame.get();
   if (buf == nullptr)
     return ESP_FAIL;
   low_priority(req);
@@ -558,12 +576,21 @@ esp_err_t UvcVideo::serve_stream_(httpd_req_t *req) {
   if (!send_all(req, HEAD, sizeof(HEAD) - 1))
     return ESP_FAIL;
   while (n > 0) {
+    const uint32_t started = millis();
     char part[80];
     const int len = snprintf(part, sizeof(part), "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
                              static_cast<unsigned>(n));
     if (!send_all(req, part, len) || !send_all(req, reinterpret_cast<const char *>(buf), n) ||
         !send_all(req, "\r\n--frame\r\n", 11))
       break;
+    // While the test page runs the module faster, this viewer still gets the normal rate
+    const uint32_t fast = this->open_fps_;
+    if (!test && fast > this->fps_) {
+      const uint32_t skip = 1000 / this->fps_ - 500 / fast, spent = millis() - started;
+      if (spent < skip)
+        vTaskDelay(pdMS_TO_TICKS(skip - spent));
+      seq = this->latest_seq_;
+    }
     n = this->next_frame_(seq, buf);
   }
   return ESP_FAIL;                                            // closes the connection
