@@ -13,9 +13,14 @@
 #include "esphome/core/helpers.h"
 #include "esphome/core/preferences.h"
 
+#ifdef USE_UVC_VIDEO_AUDIO
+#include "esphome/components/microphone/microphone.h"
+#endif
+
 #include <esp_http_server.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <freertos/stream_buffer.h>
 #include <usb/usb_host.h>
 #include <usb/uvc_host.h>
 
@@ -47,6 +52,12 @@ class UvcVideo : public Component, public voip_stack::EncodedVideoSource {
   void set_max_frame_size(size_t size) { this->max_frame_ = size; }
   void set_stream_port(uint16_t port) { this->stream_port_ = port; }
   void set_snapshot_port(uint16_t port) { this->snapshot_port_ = port; }
+#ifdef USE_UVC_VIDEO_AUDIO
+  void set_audio(microphone::Microphone *microphone, uint16_t port) {
+    this->microphone_ = microphone;
+    this->audio_port_ = port;
+  }
+#endif
   void set_picture_sensor(binary_sensor::BinarySensor *s) { this->picture_sensor_ = s; }
   void set_status_sensor(text_sensor::TextSensor *s) { this->status_sensor_ = s; }
   void set_frame_rate_sensor(sensor::Sensor *s) { this->frame_rate_sensor_ = s; }
@@ -90,6 +101,10 @@ class UvcVideo : public Component, public voip_stack::EncodedVideoSource {
   size_t next_frame_(uint32_t &seq, uint8_t *dst);
   esp_err_t serve_stream_(httpd_req_t *req);
   esp_err_t serve_snapshot_(httpd_req_t *req);
+#ifdef USE_UVC_VIDEO_AUDIO
+  void setup_audio_();
+  esp_err_t serve_audio_(httpd_req_t *req);
+#endif
   void start_server_(uint16_t port, esp_err_t (*handler)(httpd_req_t *));
 
   uint16_t width_{640};
@@ -133,6 +148,14 @@ class UvcVideo : public Component, public voip_stack::EncodedVideoSource {
   bool controls_stuck_{false};
   uint8_t real_frames_{0};
   uint8_t flat_frames_{0};
+
+#ifdef USE_UVC_VIDEO_AUDIO
+  // Sound for the audio page: the microphone's task writes, the web server reads
+  microphone::Microphone *microphone_{nullptr};
+  uint16_t audio_port_{0};
+  StreamBufferHandle_t audio_{nullptr};
+  std::atomic<bool> audio_wanted_{false};
+#endif
 
   // The call that is sending video
   Mutex call_mutex_;

@@ -4,6 +4,7 @@ import esphome.codegen as cg
 from esphome.components import (
     binary_sensor,
     esp32,
+    microphone,
     number,
     sensor,
     socket,
@@ -14,6 +15,7 @@ import esphome.config_validation as cv
 from esphome.const import (
     CONF_HEIGHT,
     CONF_ID,
+    CONF_MICROPHONE,
     CONF_STATUS,
     CONF_WIDTH,
     ENTITY_CATEGORY_CONFIG,
@@ -25,6 +27,7 @@ CODEOWNERS = ["@BlairC1"]
 DEPENDENCIES = ["esp32", "network", "psram", "usb_host", "voip_stack"]
 AUTO_LOAD = ["binary_sensor", "number", "sensor", "text_sensor"]
 
+CONF_AUDIO_PORT = "audio_port"
 CONF_BRIGHTNESS = "brightness"
 CONF_CONTRAST = "contrast"
 CONF_FRAME_RATE = "frame_rate"
@@ -54,6 +57,12 @@ def _control_schema(icon):
     ).extend(cv.COMPONENT_SCHEMA)
 
 
+def _consume_sockets(config):
+    # Each web server needs a listening socket, a control socket and two clients
+    count = 12 if CONF_AUDIO_PORT in config else 8
+    return socket.consume_sockets(count, "uvc_video")(config)
+
+
 CONFIG_SCHEMA = cv.All(
     cv.Schema(
         {
@@ -66,6 +75,9 @@ CONFIG_SCHEMA = cv.All(
             ),
             cv.Optional(CONF_STREAM_PORT): cv.port,
             cv.Optional(CONF_SNAPSHOT_PORT): cv.port,
+            # The microphone as an endless WAV, for recorders: sound during a call, else silence
+            cv.Inclusive(CONF_AUDIO_PORT, "audio"): cv.port,
+            cv.Inclusive(CONF_MICROPHONE, "audio"): cv.use_id(microphone.Microphone),
             cv.Optional(CONF_PICTURE): binary_sensor.binary_sensor_schema(
                 icon="mdi:video"
             ),
@@ -89,8 +101,7 @@ CONFIG_SCHEMA = cv.All(
         }
     ).extend(cv.COMPONENT_SCHEMA),
     cv.only_on_esp32,
-    # Each web server needs a listening socket, a control socket and two clients
-    socket.consume_sockets(8, "uvc_video"),
+    _consume_sockets,
 )
 
 
@@ -104,6 +115,10 @@ async def to_code(config):
         cg.add(var.set_stream_port(config[CONF_STREAM_PORT]))
     if CONF_SNAPSHOT_PORT in config:
         cg.add(var.set_snapshot_port(config[CONF_SNAPSHOT_PORT]))
+    if CONF_AUDIO_PORT in config:
+        cg.add_define("USE_UVC_VIDEO_AUDIO")
+        mic = await cg.get_variable(config[CONF_MICROPHONE])
+        cg.add(var.set_audio(mic, config[CONF_AUDIO_PORT]))
 
     if CONF_PICTURE in config:
         cg.add(

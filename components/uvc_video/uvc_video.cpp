@@ -70,6 +70,9 @@ void UvcVideo::setup() {
       return static_cast<UvcVideo *>(req->user_ctx)->serve_snapshot_(req);
     });
   }
+#ifdef USE_UVC_VIDEO_AUDIO
+  this->setup_audio_();
+#endif
   if (this->picture_sensor_ != nullptr)
     this->picture_sensor_->publish_initial_state(false);
 }
@@ -104,6 +107,9 @@ void UvcVideo::dump_config() {
                 "  Stream port: %u\n"
                 "  Snapshot port: %u",
                 this->width_, this->height_, this->fps_, this->stream_port_, this->snapshot_port_);
+#ifdef USE_UVC_VIDEO_AUDIO
+  ESP_LOGCONFIG(TAG, "  Audio port: %u", this->audio_port_);
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -588,6 +594,93 @@ esp_err_t UvcVideo::serve_snapshot_(httpd_req_t *req) {
     send_all(req, reinterpret_cast<const char *>(buf), n);
   return ESP_FAIL;
 }
+
+#ifdef USE_UVC_VIDEO_AUDIO
+// ---------------------------------------------------------------------------
+// Audio page: the microphone as a WAV that never ends, for recorders
+// ---------------------------------------------------------------------------
+static constexpr size_t AUDIO_BUFFER = 32768;                 // 1 s at 16 kHz
+static constexpr int64_t AUDIO_LATE_MS = 200;                 // no sound for this long: send silence instead
+
+void UvcVideo::setup_audio_() {
+  this->audio_ = xStreamBufferCreateWithCaps(AUDIO_BUFFER, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (this->audio_ == nullptr) {
+    ESP_LOGE(TAG, "No memory for the audio page");
+    return;
+  }
+  // Runs on the microphone's task: never waits, and only copies while someone listens.
+  // It doesn't start the microphone, so there is only sound during a call.
+  this->microphone_->add_data_callback([this](const microphone::AudioCapture &capture) {
+    if (this->audio_wanted_ && xStreamBufferSpacesAvailable(this->audio_) >= capture.data.size())
+      xStreamBufferSend(this->audio_, capture.data.data(), capture.data.size(), 0);
+  });
+  this->start_server_(this->audio_port_, [](httpd_req_t *req) -> esp_err_t {
+    return static_cast<UvcVideo *>(req->user_ctx)->serve_audio_(req);
+  });
+}
+
+/// Keeps to real time: sound while the microphone runs, silence while it doesn't, so a
+/// recorder that also takes the video always gets both and they stay together.
+esp_err_t UvcVideo::serve_audio_(httpd_req_t *req) {
+  low_priority(req);
+  const audio::AudioStreamInfo info = this->microphone_->get_audio_stream_info();
+  const uint32_t rate = info.get_sample_rate();
+  const uint16_t channels = info.get_channels(), bits = info.get_bits_per_sample();
+  const uint16_t frame = channels * bits / 8;
+  const uint32_t rate_bytes = rate * frame;
+  if (rate == 0 || frame == 0)
+    return ESP_FAIL;
+
+  char head[256];
+  int n = snprintf(head, sizeof(head),
+                   "HTTP/1.0 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\n"
+                   "Content-Type: audio/wav\r\n\r\n");
+  const auto put = [&](const void *data, size_t size) {
+    memcpy(head + n, data, size);                             // WAV and the ESP32 are both little-endian
+    n += size;
+  };
+  const uint32_t endless = 0x7FFFFFFF, format_size = 16;
+  const uint16_t pcm = 1;
+  put("RIFF", 4), put(&endless, 4), put("WAVEfmt ", 8), put(&format_size, 4), put(&pcm, 2), put(&channels, 2);
+  put(&rate, 4), put(&rate_bytes, 4), put(&frame, 2), put(&bits, 2), put("data", 4), put(&endless, 4);
+  if (!send_all(req, head, n))
+    return ESP_FAIL;
+
+  static uint8_t *buf = static_cast<uint8_t *>(heap_caps_malloc(4096, MALLOC_CAP_SPIRAM));
+  if (buf == nullptr)
+    return ESP_FAIL;
+  xStreamBufferReset(this->audio_);
+  this->audio_wanted_ = true;
+  const uint32_t start = millis();
+  uint64_t sent = 0;                                          // bytes
+  while (this->enabled_) {
+    vTaskDelay(pdMS_TO_TICKS(40));
+    const uint64_t due = static_cast<uint64_t>(millis() - start) * rate / 1000 * frame;
+    // Everything the microphone has, even if that is a little early
+    size_t got;
+    bool ok = true;
+    while (ok && (got = xStreamBufferReceive(this->audio_, buf, 4096, 0)) > 0) {
+      ok = send_all(req, reinterpret_cast<const char *>(buf), got);
+      sent += got;
+    }
+    // More than 200 ms behind means that the microphone is off. Catch up to 100 ms behind.
+    if (ok && sent + rate_bytes / 1000 * AUDIO_LATE_MS < due) {
+      size_t silence = static_cast<size_t>(due - sent - rate_bytes / 10) / frame * frame;
+      memset(buf, 0, 4096);
+      while (ok && silence > 0) {
+        const size_t part = std::min<size_t>(silence, 4096);
+        ok = send_all(req, reinterpret_cast<const char *>(buf), part);
+        sent += part;
+        silence -= part;
+      }
+    }
+    if (!ok)
+      break;
+  }
+  this->audio_wanted_ = false;
+  return ESP_FAIL;                                            // closes the connection
+}
+#endif
 
 void UvcVideo::start_server_(uint16_t port, esp_err_t (*handler)(httpd_req_t *)) {
   httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
