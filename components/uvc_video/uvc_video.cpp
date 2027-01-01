@@ -536,16 +536,10 @@ static bool send_all(httpd_req_t *req, const char *p, size_t n) {
   return true;
 }
 
-static void low_priority(httpd_req_t *req) {
-  const int tos = 0x20;                                       // Wi-Fi "background" class, below voice
-  setsockopt(httpd_req_to_sockfd(req), IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
-}
-
 esp_err_t UvcVideo::serve_stream_(httpd_req_t *req) {
   static uint8_t *buf = static_cast<uint8_t *>(heap_caps_malloc(this->max_frame_, MALLOC_CAP_SPIRAM));
   if (buf == nullptr)
     return ESP_FAIL;
-  low_priority(req);
   uint32_t seq = this->latest_seq_;
   size_t n = this->next_frame_(seq, buf);
   if (n == 0) {
@@ -574,7 +568,6 @@ esp_err_t UvcVideo::serve_snapshot_(httpd_req_t *req) {
   static uint8_t *buf = static_cast<uint8_t *>(heap_caps_malloc(this->max_frame_, MALLOC_CAP_SPIRAM));
   if (buf == nullptr)
     return ESP_FAIL;
-  low_priority(req);
   const uint32_t start = millis();
   uint32_t seq = this->latest_seq_;
   size_t n;
@@ -622,7 +615,6 @@ void UvcVideo::setup_audio_() {
 /// Keeps to real time: sound while the microphone runs, silence while it doesn't, so a
 /// recorder that also takes the video always gets both and they stay together.
 esp_err_t UvcVideo::serve_audio_(httpd_req_t *req) {
-  low_priority(req);
   const audio::AudioStreamInfo info = this->microphone_->get_audio_stream_info();
   const uint32_t rate = info.get_sample_rate();
   const uint16_t channels = info.get_channels(), bits = info.get_bits_per_sample();
