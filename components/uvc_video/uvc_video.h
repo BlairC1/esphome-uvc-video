@@ -51,11 +51,6 @@ class UvcVideo : public Component, public voip_stack::EncodedVideoSource {
   void set_framerate(uint8_t fps) { this->fps_ = fps; }
   void set_max_frame_size(size_t size) { this->max_frame_ = size; }
   void set_stream_port(uint16_t port) { this->stream_port_ = port; }
-  /// The live stream again on another port. Opening it runs the module at this rate, except in a call.
-  void set_test(uint16_t port, uint8_t fps) {
-    this->test_port_ = port;
-    this->test_fps_ = fps;
-  }
   void set_snapshot_port(uint16_t port) { this->snapshot_port_ = port; }
 #ifdef USE_UVC_VIDEO_AUDIO
   void set_audio(microphone::Microphone *microphone, uint16_t port) {
@@ -104,8 +99,7 @@ class UvcVideo : public Component, public voip_stack::EncodedVideoSource {
   void describe_module_();
   void apply_controls_(bool log_all);
   size_t next_frame_(uint32_t &seq, uint8_t *dst);
-  uint8_t rate_() const { return this->testing_ && !this->call_active_ ? this->test_fps_ : this->fps_; }
-  esp_err_t serve_stream_(httpd_req_t *req, bool test);
+  esp_err_t serve_stream_(httpd_req_t *req);
   esp_err_t serve_snapshot_(httpd_req_t *req);
 #ifdef USE_UVC_VIDEO_AUDIO
   void setup_audio_();
@@ -116,10 +110,8 @@ class UvcVideo : public Component, public voip_stack::EncodedVideoSource {
   uint16_t width_{640};
   uint16_t height_{480};
   uint8_t fps_{5};
-  uint8_t test_fps_{5};
   size_t max_frame_{102400};
   uint16_t stream_port_{0};
-  uint16_t test_port_{0};
   uint16_t snapshot_port_{0};
 
   binary_sensor::BinarySensor *picture_sensor_{nullptr};
@@ -135,8 +127,6 @@ class UvcVideo : public Component, public voip_stack::EncodedVideoSource {
   std::atomic<uint32_t> want_until_{0};
   std::atomic<bool> want_{false};
   std::atomic<bool> enabled_{true};
-  std::atomic<bool> testing_{false};                          // someone has the test stream open
-  std::atomic<uint8_t> open_fps_{0};                          // what the module was started at
   std::atomic<bool> describe_{false};
   std::atomic<bool> send_controls_{false};
   std::atomic<bool> new_device_{false};

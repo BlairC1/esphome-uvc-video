@@ -38,8 +38,6 @@ CONF_PICTURE = "picture"
 CONF_SATURATION = "saturation"
 CONF_SNAPSHOT_PORT = "snapshot_port"
 CONF_STREAM_PORT = "stream_port"
-CONF_TEST_FRAMERATE = "test_framerate"
-CONF_TEST_PORT = "test_port"
 
 uvc_video_ns = cg.esphome_ns.namespace("uvc_video")
 UvcVideo = uvc_video_ns.class_(
@@ -61,7 +59,7 @@ def _control_schema(icon):
 
 def _consume_sockets(config):
     # Each web server needs a listening socket, a control socket and two clients
-    count = 8 + 4 * (CONF_AUDIO_PORT in config) + 4 * (CONF_TEST_PORT in config)
+    count = 12 if CONF_AUDIO_PORT in config else 8
     return socket.consume_sockets(count, "uvc_video")(config)
 
 
@@ -76,9 +74,6 @@ CONFIG_SCHEMA = cv.All(
                 min=16384, max=524288
             ),
             cv.Optional(CONF_STREAM_PORT): cv.port,
-            # The live stream again, for a second viewer
-            cv.Optional(CONF_TEST_PORT): cv.port,
-            cv.Optional(CONF_TEST_FRAMERATE): cv.int_range(min=1, max=30),
             cv.Optional(CONF_SNAPSHOT_PORT): cv.port,
             # The microphone as an endless WAV, for recorders: sound during a call, else silence
             cv.Inclusive(CONF_AUDIO_PORT, "audio"): cv.port,
@@ -118,9 +113,6 @@ async def to_code(config):
     cg.add(var.set_max_frame_size(config[CONF_MAX_FRAME_SIZE]))
     if CONF_STREAM_PORT in config:
         cg.add(var.set_stream_port(config[CONF_STREAM_PORT]))
-    if CONF_TEST_PORT in config:
-        rate = config.get(CONF_TEST_FRAMERATE, config[CONF_FRAMERATE])
-        cg.add(var.set_test(config[CONF_TEST_PORT], rate))
     if CONF_SNAPSHOT_PORT in config:
         cg.add(var.set_snapshot_port(config[CONF_SNAPSHOT_PORT]))
     if CONF_AUDIO_PORT in config:
