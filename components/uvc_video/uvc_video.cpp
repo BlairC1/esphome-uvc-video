@@ -2,6 +2,7 @@
 
 #ifdef USE_ESP32
 
+#include "esphome/core/application.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 
@@ -121,6 +122,17 @@ void UvcVideo::want_for_(uint32_t duration_ms) {
   if (!this->want_ || static_cast<int32_t>(until - this->want_until_) > 0)
     this->want_until_ = until;
   this->want_ = true;
+}
+
+/// Off waits for the module to be closed. A firmware update writes to flash, which can hold up the
+/// USB request that closes it, and the USB library aborts if it has to close with one unfinished.
+void UvcVideo::set_enabled(bool enabled) {
+  this->enabled_ = enabled;
+  const uint32_t start = millis();
+  while (!enabled && this->running_ && millis() - start < 3000) {
+    App.feed_wdt();
+    delay(10);
+  }
 }
 
 bool UvcVideo::wanted_() {
@@ -268,8 +280,14 @@ void UvcVideo::capture_() {
     if (this->stream_ == nullptr) {
       if (!wanted || this->usb_addr_ == 0)
         continue;
+      this->running_ = true;
+      if (!this->enabled_) {                                  // turned off just now
+        this->running_ = false;
+        continue;
+      }
       this->open_stream_();
       if (this->stream_ == nullptr) {
+        this->running_ = false;
         vTaskDelay(pdMS_TO_TICKS(3000));
         continue;
       }
@@ -340,6 +358,7 @@ void UvcVideo::close_stream_() {
   if (uvc_host_stream_close(this->stream_) != ESP_OK)
     return;                                                   // try again on the next pass
   this->stream_ = nullptr;
+  this->running_ = false;
   this->lost_ = false;
   this->picture_ = false;
   if (gone && !this->new_device_)

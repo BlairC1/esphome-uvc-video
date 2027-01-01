@@ -71,7 +71,7 @@ class UvcVideo : public Component, public voip_stack::EncodedVideoSource {
     this->want_for_(duration_ms);
   }
   /// Stop everything and stay stopped (firmware updates), or allow it again.
-  void set_enabled(bool enabled) { this->enabled_ = enabled; }
+  void set_enabled(bool enabled);
   /// True while real pictures arrive; false for the flat frames sent without a signal.
   bool has_picture() const { return this->picture_; }
   /// 0 brightness, 1 contrast, 2 saturation; -100 to 100, 0 is the module's default.
@@ -127,6 +127,7 @@ class UvcVideo : public Component, public voip_stack::EncodedVideoSource {
   std::atomic<uint32_t> want_until_{0};
   std::atomic<bool> want_{false};
   std::atomic<bool> enabled_{true};
+  std::atomic<bool> running_{false};                          // the module is open, or being opened or closed
   std::atomic<bool> describe_{false};
   std::atomic<bool> send_controls_{false};
   std::atomic<bool> new_device_{false};
